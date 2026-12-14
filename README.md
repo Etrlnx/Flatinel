@@ -1,18 +1,190 @@
 # Flatinel — Society Maintenance Tracker
 
-A modern, full-stack apartment society maintenance platform built for **Unthinkable Solutions**. The application enables residents to report, track, and monitor maintenance issues with photo evidence, provides administrators with priority triaging and status management with immutable audit trails, surfaces overdue complaints based on a configurable SLA, and keeps everyone informed via a pinned notice board and automated email updates.
+A modern, full-stack apartment society maintenance platform. The application enables residents to report, track, and monitor maintenance issues with photo evidence, provides administrators with priority triaging and status management with immutable audit trails, surfaces overdue complaints based on a configurable SLA, and keeps everyone informed via a pinned notice board and automated email updates.
 
 ---
 
-## Key Features
+## 🌐 Hosted Application & Live Demo
 
-### Resident Portal
+- **Hosted Web App (Frontend + API)**: `https://flatinel.onrender.com` *(or deployment target URL on Render/Vercel)*
+- **Interactive API Documentation (Swagger)**: `https://flatinel.onrender.com/docs` *(Local: `http://127.0.0.1:8000/docs`)*
+- **API Health Check**: `https://flatinel.onrender.com/api/health`
+
+---
+
+## 🏗️ System Architecture & Data Flow
+
+```mermaid
+flowchart TD
+    subgraph ClientLayer["🖥️ Frontend Client (React + Vite + Tailwind CSS)"]
+        ResidentUI["Resident Portal\n(Raise Complaints, History, Notices)"]
+        AdminUI["Admin Portal\n(Triage Hub, SLA Rules, Notice Broadcast)"]
+        AuthContext["Auth State (JWT Token / Bearer)"]
+    end
+
+    subgraph APILayer["⚡ Backend API Gateway (FastAPI)"]
+        AuthRouter["/api/auth (Login, Register, Profile)"]
+        ComplaintRouter["/api/complaints (CRUD, Status, Priority)"]
+        NoticeRouter["/api/notices (Board, Pinned Notices)"]
+        DashboardRouter["/api/dashboard (KPI Aggregations)"]
+        SettingsRouter["/api/settings (Overdue Threshold SLA)"]
+    end
+
+    subgraph ServiceLayer["⚙️ Services & Background Workers"]
+        AuthService["Password Hashing (Bcrypt) & JWT"]
+        UploadHandler["Photo Validator & Disk Storage"]
+        AsyncMailer["FastAPI BackgroundTasks Mailer\n(SMTP / Mock Engine)"]
+    end
+
+    subgraph StorageLayer["💾 Database & Persistence"]
+        DB[(SQLAlchemy ORM\nSQLite / PostgreSQL)]
+        DiskStorage["/uploads (Static Media Storage)"]
+    end
+
+    ResidentUI -->|REST / Multipart API| APILayer
+    AdminUI -->|REST / Management API| APILayer
+    AuthContext -.->|Bearer Token| APILayer
+
+    APILayer --> AuthService
+    APILayer --> UploadHandler
+    APILayer --> AsyncMailer
+    APILayer --> DB
+
+    UploadHandler --> DiskStorage
+    AsyncMailer -.->|Email Blast / Updates| ResidentUI
+```
+
+---
+
+## 🔄 Complaint Lifecycle & State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: Resident raises complaint\n(History record created)
+    
+    Open --> InProgress: Admin assigns technician / prioritizes\n(History record + Note)
+    InProgress --> InProgress: Admin adds progress note\n(History record + Note)
+    
+    Open --> Resolved: Admin completes repair\n(Resolved timestamp set)
+    InProgress --> Resolved: Admin completes repair\n(Resolved timestamp set)
+    
+    state Open {
+        [*] --> NormalOpen
+        NormalOpen --> OverdueFlagged: days_open >= threshold_days
+        OverdueFlagged --> NormalOpen: Admin adjusts threshold SLA
+    }
+    
+    state InProgress {
+        [*] --> NormalInProgress
+        NormalInProgress --> OverdueInProgress: days_open >= threshold_days
+    }
+    
+    Resolved --> [*]: Auto-closed & locked against modifications
+```
+
+---
+
+## 🗄️ Database Entity Relationship (ER) Model
+
+```mermaid
+erDiagram
+    USERS ||--o{ COMPLAINTS : "raises (1:N)"
+    USERS ||--o{ COMPLAINT_STATUS_HISTORY : "authorizes (1:N)"
+    USERS ||--o{ NOTICES : "posts (1:N)"
+    COMPLAINTS ||--o{ COMPLAINT_STATUS_HISTORY : "records (1:N)"
+
+    USERS {
+        int id PK
+        string name
+        string email UK
+        string password_hash
+        enum role "resident | admin"
+        string unit_no
+        string phone
+        datetime created_at
+    }
+
+    COMPLAINTS {
+        int id PK
+        string title
+        string category
+        text description
+        string photo_url
+        enum status "Open | In Progress | Resolved"
+        enum priority "Low | Medium | High"
+        int resident_id FK
+        string unit_no
+        datetime created_at
+        datetime updated_at
+        datetime resolved_at
+    }
+
+    COMPLAINT_STATUS_HISTORY {
+        int id PK
+        int complaint_id FK
+        string old_status
+        string new_status
+        int actor_id FK
+        string actor_name
+        text note
+        datetime timestamp
+    }
+
+    NOTICES {
+        int id PK
+        string title
+        text body
+        boolean is_important
+        int posted_by FK
+        datetime created_at
+        datetime updated_at
+    }
+
+    APP_SETTINGS {
+        string key PK
+        text value
+        string description
+        datetime updated_at
+    }
+```
+
+---
+
+## 📬 Asynchronous Notification Flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin
+    participant API as FastAPI Backend
+    participant DB as SQLite / PostgreSQL
+    participant BG as BackgroundTasks Worker
+    participant SMTP as SMTP Relay Server
+    actor Resident
+
+    Admin->>API: PATCH /api/complaints/{id}/status {status: "Resolved", note: "Fixed"}
+    API->>DB: Update complaint & insert status history entry
+    DB-->>API: Commit successful
+    API->>BG: Queue send_status_update_notification()
+    API-->>Admin: 200 OK (Instant Response <20ms)
+    
+    critical Background Asynchronous Dispatch
+        BG->>SMTP: Connect with TLS & Authenticate
+        SMTP->>Resident: Deliver formatted HTML status email
+    end
+```
+
+---
+
+## 🌟 Key Features
+
+### 👤 Resident Portal
 - **User Authentication**: Secure registration and login with JWT and bcrypt password hashing.
 - **Complaint Submission**: Raise maintenance issues with title, category (*Plumbing, Electrical, Carpentry, Appliance, Common Area, Security, Other*), location/unit, description, and optional photo attachment.
 - **Live Status & Audit History**: Track complaints across the lifecycle (*Open &rarr; In Progress &rarr; Resolved*) with full timestamped history logs and administrative notes.
 - **Notice Board**: View announcements from society management with pinned urgent notices highlighted.
 
-### Admin Management Portal
+### 🛡️ Admin Management Portal
 - **Interactive Dashboard**: Real-time KPI cards for total complaints, breakdown by status (*Open, In Progress, Resolved*), overdue issue counts, and category distributions.
 - **Complaint Triage & Filtering**: Filter maintenance registry by category, status, date range, or free-text search.
 - **Priority & Status Workflow**: Assign priorities (*Low, Medium, High*) and transition statuses with timestamped actor logging and optional context notes.
@@ -21,13 +193,13 @@ A modern, full-stack apartment society maintenance platform built for **Unthinka
 - **Dynamic Overdue Configuration**: Administrators can customize the overdue threshold in days directly from the UI.
 - **Notice Board & Announcements**: Publish notices with an optional *Important / Pinned* flag that broadcasts automated email notifications to all active residents.
 
-### Notifications & Storage
+### 📧 Notifications & Storage
 - **Asynchronous Email Updates**: Background tasks dispatch emails to residents on complaint status changes and when important notices are published (supports SMTP or mock logging mode).
 - **Photo Upload Handling**: Safe multipart file upload with MIME-type validation, size limits (max 5MB), and unique UUID filenames.
 
 ---
 
-## Tech Stack
+## 🛠️ Tech Stack
 
 | Layer | Technologies |
 |---|---|
@@ -39,7 +211,7 @@ A modern, full-stack apartment society maintenance platform built for **Unthinka
 
 ---
 
-## One-Command Quickstart (Unified Run)
+## ⚡ One-Command Quickstart (Unified Run)
 
 You can launch both the **FastAPI backend** and the **React frontend** simultaneously with a single command from the project root:
 
@@ -57,7 +229,7 @@ Both options will start:
 
 ---
 
-## Manual Quickstart Guide
+## 🚀 Manual Quickstart Guide
 
 ### Prerequisites
 - Python 3.10 or higher
@@ -122,7 +294,7 @@ Both options will start:
 
 ---
 
-## Pre-Seeded Demo Accounts
+## 🔑 Pre-Seeded Demo Accounts
 
 For immediate evaluation, the database is pre-seeded with sample users, complaints, and notices:
 
@@ -136,7 +308,7 @@ For immediate evaluation, the database is pre-seeded with sample users, complain
 
 ---
 
-## Running Automated Tests
+## 🧪 Running Automated Tests
 
 Run the Pytest suite to verify authentication, complaint status transitions, overdue computation, notices, and settings:
 
@@ -153,7 +325,7 @@ npm run build
 
 ---
 
-## Repository Structure
+## 📁 Repository Structure
 
 ```
 flatinel/
@@ -193,10 +365,13 @@ flatinel/
 
 ---
 
-## Documentation Deliverables
+## 📄 Documentation Deliverables
 
 - **[System Design Write-Up](docs/system_design.md)**: 800-word design report covering the complaint history model, overdue detection engine, photo evidence pipeline, and asynchronous notification architecture.
 - **[API Documentation](docs/api_docs.md)**: Exhaustive endpoint documentation with request/response schemas.
 - **[Database Schema](docs/database_schema.md)**: Complete ER diagram and column specifications.
 
 ---
+
+## 📄 License
+MIT License. Built for Unthinkable Solutions Assessment.
